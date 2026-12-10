@@ -1,4 +1,4 @@
-* 修复旧反代返回 403 导致 Dalamud 无法准备的问题。启动器现直接从 GitHub 读取所需的 .NET 运行时版本。
-* 首次安装游戏时准备补丁安装器运行时，也使用更新后的版本地址。
+* 修复 GitHub 上的运行时版本文件返回 404，导致 Dalamud 无法准备的问题。
+* Dalamud 和游戏补丁安装器现在使用启动器内置的 .NET 运行时版本 10.0.1。
 
 > 首次使用请下载 `XIVLauncherCN-win-Portable.zip`，解压至非临时文件夹后运行 `XIVLauncherCN.exe`。
