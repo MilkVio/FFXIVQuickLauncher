@@ -199,11 +199,10 @@ public sealed class GameClientFileFlow
             var shimRuntimePath     = DotNetRuntimeManager.GetRuntimeDirectory("win-x64");
 
             ApplySnapshot(viewModel, CreateRunningSnapshot(TITLE, "正在准备运行时"));
-            var runtimeVersion = await DotNetRuntimeManager.GetLatestVersionAsync(cancellationTokenSource.Token).ConfigureAwait(false);
             await DotNetRuntimeManager.EnsureRuntimeAsync
                                       (
                                           shimRuntimePath,
-                                          runtimeVersion,
+                                          RuntimeInfos.RUNTIME_VERSION,
                                           "win-x64",
                                           "补丁安装器 .NET 运行时",
                                           message => ApplySnapshot(viewModel,                CreateRunningSnapshot(TITLE, message)),
