@@ -101,7 +101,7 @@ public static class PlatformHelpers
     public static bool IsWindowsErrorCancelled(Win32Exception exception) =>
         exception.NativeErrorCode == 1223;
 
-    public static void Unzip7ZAsset(string path, string output)
+    public static bool TryUnzip7ZNative(string path, string output)
     {
         Log.Information("[DUPDATE] 正在解压 7z 包...");
 
@@ -117,17 +117,14 @@ public static class PlatformHelpers
                 CreateNoWindow  = true
             };
 
-            var proc = Process.Start(psi);
+            using var proc = Process.Start(psi);
 
             if (proc != null)
             {
                 proc.WaitForExit();
 
                 if (proc.ExitCode == 0)
-                {
-                    Log.Information("[DUPDATE] 7z 解压完成。");
-                    return;
-                }
+                    return true;
 
                 Log.Warning("[DUPDATE] 系统 7z 解压失败，退出码 {ExitCode}，回退到托管解压。", proc.ExitCode);
             }
@@ -137,9 +134,13 @@ public static class PlatformHelpers
             Log.Warning(ex, "[DUPDATE] 系统 7z 不可用，回退到托管解压。");
         }
 
+        return false;
+    }
+
+    public static void Unzip7ZManaged(string path, string output)
+    {
         using (var archive = ArchiveFactory.OpenArchive(path))
             archive.WriteToDirectory(output, new ExtractionOptions { ExtractFullPath = true, Overwrite = true });
-        Log.Information("[DUPDATE] 托管解压完成。");
     }
 
     public static int GetAvailablePort()

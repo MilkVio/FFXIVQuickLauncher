@@ -169,13 +169,23 @@ public class DalamudUpdater
             Log.Information("[DUPDATE] 开始 Dalamud 更新进程");
 
             await InitVersionInfoAsync(refreshVersionInfo);
-            var paths                  = PreparePaths();
-            var currentVersionVerified = await UpdateDalamudCoreAsync(paths.addonPath, paths.currentVersionPath);
+            var paths     = PreparePaths();
+            var installed = await UpdateDalamudCoreAsync(paths.currentVersionPath);
+            // 已校验的本体立即同步到 dev，后续依赖下载中断时，重试会跳过本体安装。
+            if (installed)
+                RefreshDalamudDevCache(paths.currentVersionPath, new DirectoryInfo(Path.Combine(paths.addonPath.FullName, "dev")));
+
             await UpdateRuntimeAsync();
             await UpdateAssetsAsync();
 
-            if (!currentVersionVerified && !CheckDalamudIntegrity(paths.currentVersionPath))
-                throw new DalamudIntegrityException("完整性验证最终失败");
+            if (installed)
+            {
+                // 文件移入正式目录后可能再次被移除，确认仍可用再清理旧版本。
+                if (!CheckDalamudIntegrity(paths.currentVersionPath))
+                    throw new DalamudIntegrityException("完整性验证最终失败");
+
+                CleanUpOld(paths.addonPath, Version);
+            }
 
             Runner = new FileInfo(Path.Combine(paths.currentVersionPath.FullName, "Dalamud.Injector.exe"));
             SetLoadingDetail("正在启动...");
@@ -226,7 +236,6 @@ public class DalamudUpdater
 
     private async Task<bool> UpdateDalamudCoreAsync
     (
-        DirectoryInfo addonPath,
         DirectoryInfo currentVersionPath
     )
     {
@@ -235,7 +244,7 @@ public class DalamudUpdater
         if (currentVersionPath.Exists && CheckDalamudIntegrity(currentVersionPath))
         {
             Log.Information("[DUPDATE] Dalamud 本体完整性检查已通过，无需更新");
-            return true;
+            return false;
         }
 
         Log.Information("[DUPDATE] Dalamud 本体完整性检查未通过, 开始更新");
@@ -243,19 +252,16 @@ public class DalamudUpdater
 
         try
         {
-            Log.Information("[DUPDATE] 开始下载 Dalamud 本体");
-            await DownloadDalamud(currentVersionPath).ConfigureAwait(true);
+            var downloadURL = GetReleaseAssetURL("latest.7z");
+            Log.Information("[DUPDATE] 下载完整包: {Url}", downloadURL);
+            await DownloadDalamudPackage(currentVersionPath, downloadURL).ConfigureAwait(false);
 
-            Log.Information("[DUPDATE] 清理旧版本 Dalamud 文件");
-            CleanUpOld(addonPath, Version);
-
-            Log.Information("[DUPDATE] Dalamud 本体更新完成");
-            return false;
+            return true;
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "[DUPDATE] 下载 Dalamud 本体失败");
-            throw new DalamudIntegrityException("下载 Dalamud 失败", ex);
+            Log.Error(ex, "[DUPDATE] 安装 Dalamud 本体失败");
+            throw new DalamudIntegrityException("安装 Dalamud 失败", ex);
         }
     }
 
@@ -318,19 +324,23 @@ public class DalamudUpdater
     {
         try
         {
-            var injector   = new FileInfo(Path.Combine(addonPath.FullName, "Dalamud.Injector.exe"));
-            var dalamud    = new FileInfo(Path.Combine(addonPath.FullName, "Dalamud.dll"));
-            var imGuiScene = new FileInfo(Path.Combine(addonPath.FullName, "ImGuiScene.dll"));
+            FileInfo[] coreFiles =
+            [
+                new(Path.Combine(addonPath.FullName, "Dalamud.Injector.exe")),
+                new(Path.Combine(addonPath.FullName, "Dalamud.dll")),
+                new(Path.Combine(addonPath.FullName, "ImGuiScene.dll"))
+            ];
 
-            if (!injector.Exists || !dalamud.Exists || !imGuiScene.Exists)
+            var missing = coreFiles.Where(file => !file.Exists).Select(file => file.Name).ToArray();
+            if (missing.Length > 0)
             {
-                Log.Error("[DUPDATE] 缺少核心文件");
+                Log.Error("[DUPDATE] 目录 {Path} 缺少核心文件: {Files}", addonPath.FullName, string.Join(", ", missing));
                 return false;
             }
 
-            if (!CanRead(injector) || !CanRead(dalamud) || !CanRead(imGuiScene))
+            if (coreFiles.FirstOrDefault(file => !CanRead(file)) is { } unreadable)
             {
-                Log.Error("[DUPDATE] 无法打开核心文件");
+                Log.Error("[DUPDATE] 无法打开核心文件: {File}", unreadable.FullName);
                 return false;
             }
 
@@ -404,32 +414,6 @@ public class DalamudUpdater
         }
     }
 
-    private async Task DownloadDalamud
-    (
-        DirectoryInfo addonPath
-    )
-    {
-        try
-        {
-            var devPath = new DirectoryInfo(Path.Combine(addonPath.FullName, "..", "dev"));
-
-            if (!addonPath.Exists)
-                addonPath.Create();
-
-            var downloadURL = GetReleaseAssetURL("latest.7z");
-            Log.Information("[DUPDATE] 下载完整包: {Url}", downloadURL);
-            await DownloadDalamudPackage(addonPath, downloadURL).ConfigureAwait(false);
-
-            CachedFileHashes.Clear();
-            RefreshDalamudDevCache(addonPath, devPath);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "[DUPDATE] 下载过程中发生错误");
-            throw;
-        }
-    }
-
     #endregion
 
     #region Utility
@@ -451,15 +435,59 @@ public class DalamudUpdater
         try
         {
             await DownloadFiles([(downloadURL, downloadPath)]).ConfigureAwait(false);
-            if (addonPath.Exists)
-                addonPath.Delete(true);
-            addonPath.Create();
-            PlatformHelpers.Unzip7ZAsset(downloadPath, addonPath.FullName);
+            InstallDalamudPackage(downloadPath, addonPath, PlatformHelpers.TryUnzip7ZNative);
         }
         finally
         {
             if (File.Exists(downloadPath))
                 File.Delete(downloadPath);
+        }
+    }
+
+    internal static void InstallDalamudPackage
+    (
+        string                     packagePath,
+        DirectoryInfo              versionPath,
+        Func<string, string, bool> tryNativeExtraction
+    )
+    {
+        // 放在 Hooks 外，避免其他启动器清理旧版本时删除正在解压的目录。
+        var hooks   = versionPath.Parent!;
+        var staging = hooks.Parent!.CreateSubdirectory($".dalamud-{Guid.NewGuid():N}");
+        try
+        {
+            var extracted = tryNativeExtraction(packagePath, staging.FullName);
+            if (!extracted || !CheckDalamudIntegrity(staging))
+            {
+                if (extracted)
+                    Log.Warning("[DUPDATE] 7z 退出码为 0 但校验失败，使用同一安装包重新托管解压 ({Size} 字节)", new FileInfo(packagePath).Length);
+
+                PlatformHelpers.DeleteAndRecreateDirectory(staging);
+                CachedFileHashes.Clear();
+                PlatformHelpers.Unzip7ZManaged(packagePath, staging.FullName);
+                if (!CheckDalamudIntegrity(staging))
+                    throw new DalamudIntegrityException("托管解压后 Dalamud 本体完整性验证失败");
+            }
+
+            hooks.Create();
+            versionPath.Refresh();
+            if (versionPath.Exists)
+            {
+                // 下载期间另一进程可能已经安装成功，避免删除正在使用的文件。
+                if (CheckDalamudIntegrity(versionPath))
+                    return;
+                versionPath.Delete(true);
+            }
+
+            Directory.Move(staging.FullName, versionPath.FullName);
+            versionPath.Refresh();
+            Log.Information("[DUPDATE] Dalamud 解压与校验完成: {Path}", versionPath.FullName);
+        }
+        finally
+        {
+            CachedFileHashes.Clear();
+            if (Directory.Exists(staging.FullName))
+                staging.Delete(true);
         }
     }
 
